@@ -99,3 +99,21 @@ def test_grafico_sem_numeros_e_estimado_e_recorte_estendido():
     assert leitura["valores_estimados"]
     assert leitura["x_data"][0] == 0 and leitura["y_data"][0] > 6   # começa alto, em S0
     assert leitura["y_data"][-1] < 0                                 # termina abaixo do eixo t
+
+
+def test_grafico_com_moldura_desenhada():
+    # Recorte com a caixa azul da detecção desenhada em volta: a moldura não é eixo nem curva.
+    img = cv2.imread(str(AQUI / "imagens" / "com-moldura.jpg"))
+    r = ler_grafico(img)
+    assert (r.x_data, r.y_data) == ([0, 2, 4], [1, 1, 0])
+    assert (r.x_axis_label_text, r.y_axis_label_text) == ("t (s)", "v (m/s)")
+
+
+def test_avaliacao_sintetica_minima():
+    # Amostra pequena da avaliação aleatória: protege contra regressões grandes.
+    import random
+    from tests.avaliacao import avaliar, desenhar, sortear
+    r = random.Random(3)
+    casos = [sortear(r) for _ in range(30)]
+    acertos = sum(avaliar(c, ler_grafico(desenhar(c))) is None for c in casos)
+    assert acertos >= 26, acertos

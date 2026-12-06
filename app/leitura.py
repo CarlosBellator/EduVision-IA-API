@@ -434,6 +434,17 @@ def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto], cinza:
             trecho = cinza[a:b + 1, i:f] if horizontal else cinza[i:f, a:b + 1]
             linhas.append((a, b, i, f, b - a + 1, float(trecho.mean()) if trecho.size else 255.0))
         for a, b, i, f, esp, tom in linhas:
+            # Linha que continua para fora dos eixos é moldura ou grade, nunca a curva.
+            if horizontal:
+                fora = binaria[a:b + 1, max(0, eixos.faixa_y[0] - 15):max(0, eixos.faixa_y[0] - 3)]
+            else:
+                fora = binaria[max(0, eixos.y_topo - 15):max(0, eixos.y_topo - 3), a:b + 1]
+            if fora.size and (fora > 127).mean() > 0.6:
+                if horizontal:
+                    img[max(0, a - 1):b + 2, i:f] = 0
+                else:
+                    img[i:f, max(0, a - 1):b + 2] = 0
+                continue
             outras = [l for l in linhas if l[0] != a]
             if outras:
                 esp_outras = float(np.median([l[4] for l in outras]))
