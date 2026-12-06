@@ -227,11 +227,48 @@ def calibrar(textos: list[Texto], eixos: Eixos, alt: int, larg: int):
             ny.append((float(eixos.y_eixo_x), v))
     ex = _ajustar(nx)
     ey = _ajustar(ny)
-    if ex is None and len(nx) == 1:
-        avisos.append("Só um número foi lido no eixo X.")
-    if ey is None and len(ny) == 1:
-        avisos.append("Só um número foi lido no eixo Y.")
     return ex, ey, avisos
+
+
+def _marcacoes(binaria: np.ndarray, eixos: Eixos, horizontal: bool) -> list[float]:
+    """Posições (em pixels) dos risquinhos ou linhas de grade ao longo de um eixo."""
+    if horizontal:
+        a, b = eixos.faixa_x
+        perto = np.vstack([binaria[max(0, a - 8):max(0, a - 2), :], binaria[b + 3:b + 9, :]])
+        inicio, fim = eixos.faixa_y[1] + 3, eixos.x_fim - 12
+        cheia = (perto > 127).mean(axis=0) > 0.4
+    else:
+        a, b = eixos.faixa_y
+        perto = np.hstack([binaria[:, max(0, a - 8):max(0, a - 2)], binaria[:, b + 3:b + 9]])
+        inicio, fim = eixos.y_topo + 12, eixos.faixa_x[0] - 3
+        cheia = (perto > 127).mean(axis=1) > 0.4
+    posicoes, atual = [], []
+    for k in range(max(0, inicio), max(0, fim)):
+        if cheia[k]:
+            atual.append(k)
+        elif atual:
+            if len(atual) <= 8:  # risquinho fino, não um bloco de texto ou da curva
+                posicoes.append(float(np.mean(atual)))
+            atual = []
+    return posicoes
+
+
+def estimar_escala(binaria: np.ndarray, eixos: Eixos, horizontal: bool) -> tuple[Escala, str]:
+    origem = eixos.x_eixo_y if horizontal else eixos.y_eixo_x
+    sinal = 1 if horizontal else -1  # no eixo Y, o valor cresce para cima
+    pos = _marcacoes(binaria, eixos, horizontal)
+    if len(pos) >= 2:
+        dist = sorted(abs(p - origem) for p in pos)
+        espacos = np.diff([0.0] + dist)
+        passo = float(np.median(espacos))
+        # Marcações regulares: cada intervalo vale 1.
+        if passo > 4 and np.all(np.abs(espacos - passo) <= 0.25 * passo):
+            a = sinal / passo
+            marcas = [(origem + sinal * passo * k, float(k)) for k in range(1, len(dist) + 1)]
+            return Escala(a, -a * origem, marcas), "cada marcação do eixo vale 1"
+    comprimento = (eixos.x_fim - origem) if horizontal else (origem - eixos.y_topo)
+    a = sinal * 10 / max(1, comprimento)
+    return Escala(a, -a * origem, []), "escala proporcional de 0 a 10"
 
 
 # ---------------------------------------------------------------- rótulos
@@ -271,13 +308,15 @@ def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto]) -> np.
         cv2.rectangle(img, (int(t.x1) - 2, int(t.y1) - 2), (int(t.x2) + 2, int(t.y2) + 2), 0, -1)
     # Limita à área do gráfico (acima do eixo X e à direita do eixo Y).
     area = np.zeros_like(img)
-    area[max(0, eixos.y_topo):max(0, eixos.y_base), eixos.faixa_y[1] + 2:eixos.x_fim] = 255
+    # Abaixo do eixo X a linha pode continuar mesmo quando o eixo Y não desce (valores negativos).
+    fundo = max(eixos.y_base, min(alt, eixos.y_eixo_x + (eixos.y_eixo_x - eixos.y_topo) // 2))
+    area[max(0, eixos.y_topo):fundo, eixos.faixa_y[1] + 2:eixos.x_fim] = 255
     img = cv2.bitwise_and(img, area)
     # Apaga o traço do eixo X, com a espessura medida (o eixo Y já está fora da área).
     img[max(0, eixos.faixa_x[0] - 1):eixos.faixa_x[1] + 2, :] = 0
     # Apaga a grade: linhas que atravessam quase toda a área do gráfico.
     largura_area = eixos.x_fim - eixos.x_eixo_y
-    altura_area = eixos.y_base - eixos.y_topo
+    altura_area = fundo - eixos.y_topo
     for pos, i, f in _segmentos(img, True, max(15, int(0.8 * largura_area))):
         img[max(0, pos - 2):pos + 3, i:f] = 0
     for pos, i, f in _segmentos(img, False, max(15, int(0.8 * altura_area))):
@@ -400,6 +439,7 @@ class Resultado:
     y_axis_label_text: str = ""
     marcas_x: list[float] = field(default_factory=list)
     marcas_y: list[float] = field(default_factory=list)
+    valores_estimados: bool = False  # True quando a escala de algum eixo foi estimada
     avisos: list[str] = field(default_factory=list)
 
 
@@ -429,8 +469,20 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
     if ey:
         res.marcas_y = sorted(v for _, v in ey.marcas)
     if ex is None or ey is None:
-        res.avisos.append("Não foi possível ler os números dos eixos. Digite os valores manualmente.")
-        return res
+        # Sem números suficientes: estima a escala a partir das marcações (risquinhos
+        # ou grade) de cada eixo; sem elas, usa uma escala proporcional de 0 a 10.
+        res.valores_estimados = True
+        for nome, horizontal in (("X", True), ("Y", False)):
+            if (ex if horizontal else ey) is not None:
+                continue
+            escala, como = estimar_escala(binaria, eixos, horizontal)
+            if horizontal:
+                ex = escala
+                res.marcas_x = [round(v, 6) for _, v in escala.marcas]
+            else:
+                ey = escala
+                res.marcas_y = [round(v, 6) for _, v in escala.marcas]
+            res.avisos.append(f"O eixo {nome} não tem números: os valores foram estimados ({como}). Confira.")
 
     curva = extrair_curva(binaria, eixos, textos)
     if len(curva) < 2:
@@ -478,14 +530,15 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
         (x0, y0), (x1, y1) = pontos[0], pontos[1]
         inclinacao = (y1 - y0) / (x1 - x0) if x1 != x0 else 0.0
         pontos[0] = (eixos.x_eixo_y, y0 - inclinacao * (x0 - eixos.x_eixo_y))
-    passo_x = float(np.median(np.diff(res.marcas_x))) if len(res.marcas_x) > 1 else 0
-    passo_y = float(np.median(np.diff(res.marcas_y))) if len(res.marcas_y) > 1 else 0
+    # Sem marcações (escala proporcional de 0 a 10), arredonda para 0,1.
+    passo_x = float(np.median(np.diff(res.marcas_x))) if len(res.marcas_x) > 1 else 1.0
+    passo_y = float(np.median(np.diff(res.marcas_y))) if len(res.marcas_y) > 1 else 1.0
     xs = [_arredondar(ex.valor(px), passo_x) for px, _ in pontos]
     ys = [_arredondar(ey.valor(py), passo_y) for _, py in pontos]
     # Remove pontos repetidos seguidos.
     for x, y in zip(xs, ys):
         if res.x_data and res.x_data[-1] == x and res.y_data[-1] == y:
             continue
-        res.x_data.append(x)
-        res.y_data.append(y)
+        res.x_data.append(float(x))
+        res.y_data.append(float(y))
     return res

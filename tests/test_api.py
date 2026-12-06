@@ -84,6 +84,6 @@ def test_processa_questao_real():
     for g, esperado in zip(graficos, ESPERADO_QUESTAO):
         leitura = g["leitura"]
         if esperado is None:
-            assert not leitura["x_data"] and leitura["avisos"]
+            assert leitura["valores_estimados"] and leitura["x_data"] and leitura["avisos"]
         else:
             assert (leitura["x_data"], leitura["y_data"]) == (esperado[0], esperado[1])
