@@ -52,13 +52,58 @@ class Texto:
 
 
 def ler_textos(img_bgr: np.ndarray) -> list[Texto]:
-    resultado, _ = _motor_ocr()(img_bgr)
+    """Textos da imagem, separando os que o OCR juntou (como "1234t(s)").
+
+    O OCR às vezes lê os números de um eixo como uma palavra só. Com a caixa de
+    cada caractere, o texto é dividido onde há um espaço grande entre eles.
+    """
+    try:
+        resultado, _ = _motor_ocr()(img_bgr, return_word_box=True)
+    except TypeError:  # versão sem caixas por caractere
+        resultado, _ = _motor_ocr()(img_bgr)
     textos = []
-    for caixa, texto, conf in resultado or []:
+    for item in resultado or []:
+        caixa, texto, conf = item[0], item[1], float(item[2])
+        partes = _dividir(item) if len(item) >= 5 else None
+        if partes:
+            textos += [Texto(t, x1, y1, x2, y2, conf) for t, x1, y1, x2, y2 in partes]
+            continue
         xs = [p[0] for p in caixa]
         ys = [p[1] for p in caixa]
-        textos.append(Texto(texto.strip(), min(xs), min(ys), max(xs), max(ys), float(conf)))
+        textos.append(Texto(texto.strip(), min(xs), min(ys), max(xs), max(ys), conf))
     return textos
+
+
+def _dividir(item) -> list[tuple[str, float, float, float, float]] | None:
+    caixas, caracteres = item[3], item[4]
+    if not caixas or len(caixas) != len(caracteres):
+        return None
+    pedacos = []
+    for cx, ch in zip(caixas, caracteres):
+        xs = [p[0] for p in cx]
+        ys = [p[1] for p in cx]
+        pedacos.append((ch, min(xs), min(ys), max(xs), max(ys)))
+    altura = float(np.median([y2 - y1 for _, _, y1, _, y2 in pedacos]))
+    grupos = [[pedacos[0]]]
+    for anterior, atual in zip(pedacos, pedacos[1:]):
+        if atual[1] - anterior[3] > 0.55 * altura:
+            grupos.append([])
+        grupos[-1].append(atual)
+    # Números com vírgula colados ("0,05,010,0"): separa pelo padrão dígitos,dígito.
+    separados = []
+    for g in grupos:
+        texto = "".join(c for c, *_ in g)
+        if texto.count(",") + texto.count(".") >= 2 and re.fullmatch(r"(?:-?\d+[.,]\d)+", texto):
+            k = 0
+            for m in re.finditer(r"-?\d+[.,]\d", texto):
+                separados.append(g[k:k + len(m.group())])
+                k += len(m.group())
+        else:
+            separados.append(g)
+    if len(separados) == 1:
+        return None
+    return [("".join(c for c, *_ in g).strip(), min(p[1] for p in g), min(p[2] for p in g),
+             max(p[3] for p in g), max(p[4] for p in g)) for g in separados]
 
 
 _NUMERO = re.compile(r"^[−–-]?\d+(?:[.,]\d+)?$")
@@ -122,29 +167,56 @@ def _faixa(binaria: np.ndarray, pos: int, inicio: int, fim: int, horizontal: boo
     return a, b
 
 
-def achar_eixos(binaria: np.ndarray) -> Eixos | None:
+def achar_eixos(binaria: np.ndarray, textos: list[Texto] | None = None) -> Eixos | None:
+    """Encontra os eixos.
+
+    Com o OCR disponível, o eixo X é a linha comprida com mais números logo abaixo
+    e o eixo Y, a com mais números à esquerda. Isso evita confundir os eixos com
+    molduras, caixas desenhadas em volta do gráfico ou linhas da grade. Sem números,
+    vale a linha mais comprida.
+    """
     alt, larg = binaria.shape
-    hs = _segmentos(binaria, True, max(15, larg // 4))
-    vs = _segmentos(binaria, False, max(15, alt // 4))
+    hs = _segmentos(binaria, True, max(15, larg // 5))
+    vs = _segmentos(binaria, False, max(15, alt // 5))
     if not hs or not vs:
         return None
-    # Eixo Y: a linha vertical mais comprida (a grade costuma ser mais fina e
-    # mais curta); em empate, a mais à esquerda.
-    maior_v = max(f - i for _, i, f in vs)
-    candidatos_v = [s for s in vs if s[2] - s[1] >= 0.85 * maior_v]
-    x_eixo, yi, yf = min(candidatos_v, key=lambda s: s[0])
-    # Eixo X: linha horizontal comprida que cruza ou toca o eixo Y.
-    maior_h = max(f - i for _, i, f in hs)
-    candidatos_h = [s for s in hs if s[2] - s[1] >= 0.6 * maior_h
-                    and s[1] <= x_eixo + 10 and yi - 5 <= s[0] <= yf + 5]
-    if not candidatos_h:
-        candidatos_h = [s for s in hs if s[2] - s[1] >= 0.6 * maior_h]
-    # Se houver várias (grade), o eixo é a mais grossa; em empate, a mais baixa.
+    numeros = [t for t in (textos or []) if como_numero(t.texto) is not None]
+
+    def nums_esquerda(s):
+        x, yi, yf = s
+        return sum(1 for t in numeros
+                   if x - 3 * (t.y2 - t.y1) - 25 <= t.x2 <= x + 4 and yi - 10 <= t.cy <= yf + 10)
+
+    def nums_abaixo(s):
+        y, xi, xf = s
+        return sum(1 for t in numeros
+                   if y - 4 <= t.y1 <= y + 2.5 * (t.y2 - t.y1) + 4 and xi - 10 <= t.cx <= xf + 10)
+
     def espessura(s):
         y, i, f = s
         faixa = binaria[max(0, y - 4):y + 5, i:f]
         return int((faixa.mean(axis=1) > 127).sum())
-    y_eixo, xi, xf = max(candidatos_h, key=lambda s: (espessura(s), s[0]))
+
+    # Eixo Y.
+    maior_v = max(f - i for _, i, f in vs)
+    candidatos_v = [s for s in vs if s[2] - s[1] >= 0.4 * maior_v]
+    if max(map(nums_esquerda, candidatos_v)) >= 2:
+        x_eixo, yi, yf = max(candidatos_v, key=lambda s: (nums_esquerda(s), s[2] - s[1]))
+    else:
+        # Sem números: a linha vertical mais comprida; em empate, a mais à esquerda.
+        x_eixo, yi, yf = min((s for s in candidatos_v if s[2] - s[1] >= 0.85 * maior_v), key=lambda s: s[0])
+    # Eixo X: linha horizontal que cruza ou toca o eixo Y.
+    maior_h = max(f - i for _, i, f in hs)
+    candidatos_h = [s for s in hs if s[2] - s[1] >= 0.4 * maior_h
+                    and s[1] <= x_eixo + 10 and s[2] > x_eixo + 10 and yi - 5 <= s[0] <= yf + 5]
+    if not candidatos_h:
+        candidatos_h = [s for s in hs if s[2] - s[1] >= 0.6 * maior_h]
+    if max(map(nums_abaixo, candidatos_h)) >= 2:
+        y_eixo, xi, xf = max(candidatos_h, key=lambda s: (nums_abaixo(s), s[2] - s[1]))
+    else:
+        # Sem números (ou grade): a mais grossa; em empate, a mais baixa.
+        compridas = [s for s in candidatos_h if s[2] - s[1] >= 0.6 * max(f - i for _, i, f in candidatos_h)]
+        y_eixo, xi, xf = max(compridas, key=lambda s: (espessura(s), s[0]))
     return Eixos(
         x_eixo_y=x_eixo, y_eixo_x=y_eixo, x_fim=xf, y_topo=yi, y_base=yf, x_inicio=xi,
         faixa_x=_faixa(binaria, y_eixo, xi, xf, True),
@@ -271,20 +343,48 @@ def estimar_escala(binaria: np.ndarray, eixos: Eixos, horizontal: bool) -> tuple
     return Escala(a, -a * origem, []), "escala proporcional de 0 a 10"
 
 
+def _ocr_faixas_dos_eixos(img_bgr: np.ndarray, eixos: Eixos) -> list[Texto]:
+    """OCR ampliado (3x) da faixa abaixo do eixo X e da faixa à esquerda do eixo Y."""
+    alt, larg = img_bgr.shape[:2]
+    faixas = [
+        (max(0, eixos.x_eixo_y - int(0.06 * larg)), eixos.faixa_x[1], larg, min(alt, eixos.faixa_x[1] + int(0.12 * alt))),
+        (0, max(0, eixos.y_topo - int(0.04 * alt)), eixos.faixa_y[0] + 3, min(alt, eixos.y_base + int(0.06 * alt))),
+    ]
+    textos = []
+    for x1, y1, x2, y2 in faixas:
+        recorte = img_bgr[y1:y2, x1:x2]
+        if recorte.size == 0:
+            continue
+        ampliado = cv2.resize(recorte, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        ampliado = cv2.copyMakeBorder(ampliado, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+        for t in ler_textos(ampliado):
+            if como_numero(t.texto) is None:
+                continue
+            textos.append(Texto(t.texto, x1 + (t.x1 - 20) / 3, y1 + (t.y1 - 20) / 3,
+                                x1 + (t.x2 - 20) / 3, y1 + (t.y2 - 20) / 3, t.confianca))
+    return textos
+
+
 # ---------------------------------------------------------------- rótulos
 
 def rotulos(textos: list[Texto], eixos: Eixos) -> tuple[str, str]:
     nao_numericos = [t for t in textos if como_numero(t.texto) is None and len(t.texto) <= 20]
     # Eixo X: texto perto da ponta direita do eixo X.
+    # O rótulo é o texto mais próximo da ponta do eixo (e não, por exemplo, um
+    # título ou uma legenda mais longe).
+    def distancia(t, x, y):
+        dx = max(t.x1 - x, 0, x - t.x2)
+        dy = max(t.y1 - y, 0, y - t.y2)
+        return (dx * dx + dy * dy) ** 0.5
+
     rot_x = ""
     cand_x = [t for t in nao_numericos if t.cx > eixos.x_eixo_y and abs(t.cy - eixos.y_eixo_x) < 0.25 * max(1, eixos.y_eixo_x)]
     if cand_x:
-        rot_x = max(cand_x, key=lambda t: t.cx).texto
-    # Eixo Y: texto perto do topo do eixo Y.
+        rot_x = min(cand_x, key=lambda t: distancia(t, eixos.x_fim, eixos.y_eixo_x)).texto
     rot_y = ""
     cand_y = [t for t in nao_numericos if t.cy < eixos.y_eixo_x and abs(t.cx - eixos.x_eixo_y) < 0.3 * max(1, eixos.x_fim - eixos.x_eixo_y)]
     if cand_y:
-        rot_y = min(cand_y, key=lambda t: t.cy).texto
+        rot_y = min(cand_y, key=lambda t: distancia(t, eixos.x_eixo_y, eixos.y_topo)).texto
     return _limpar_rotulo(rot_x), _limpar_rotulo(rot_y)
 
 
@@ -299,8 +399,10 @@ def _limpar_rotulo(r: str) -> str:
 
 # ---------------------------------------------------------------- curva
 
-def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto]) -> np.ndarray:
+def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto], cinza: np.ndarray | None = None) -> np.ndarray:
     """Pontos (x, y) em pixels da curva principal, um por coluna."""
+    if cinza is None:
+        cinza = 255 - binaria
     img = binaria.copy()
     alt, larg = img.shape
     # Apaga os textos.
@@ -314,13 +416,37 @@ def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto]) -> np.
     img = cv2.bitwise_and(img, area)
     # Apaga o traço do eixo X, com a espessura medida (o eixo Y já está fora da área).
     img[max(0, eixos.faixa_x[0] - 1):eixos.faixa_x[1] + 2, :] = 0
-    # Apaga a grade: linhas que atravessam quase toda a área do gráfico.
+    # Apaga as pontas das setas dos eixos (o triângulo no fim de cada eixo).
+    larg_eixo = eixos.x_fim - eixos.x_eixo_y
+    alt_eixo = eixos.y_eixo_x - eixos.y_topo
+    ry, rx = max(6, int(0.05 * alt)), max(6, int(0.05 * larg))
+    img[max(0, eixos.y_eixo_x - ry):eixos.y_eixo_x + ry, max(0, eixos.x_fim - int(0.08 * larg_eixo)):] = 0
+    img[:eixos.y_topo + int(0.08 * alt_eixo), max(0, eixos.x_eixo_y - rx):eixos.x_eixo_y + rx] = 0
+    # Apaga a grade e molduras: linhas retas que atravessam quase toda a área.
+    # Uma linha assim só é mantida se parecer a curva (um trecho constante longo):
+    # mais escura e mais grossa que as outras linhas paralelas.
     largura_area = eixos.x_fim - eixos.x_eixo_y
     altura_area = fundo - eixos.y_topo
-    for pos, i, f in _segmentos(img, True, max(15, int(0.8 * largura_area))):
-        img[max(0, pos - 2):pos + 3, i:f] = 0
-    for pos, i, f in _segmentos(img, False, max(15, int(0.8 * altura_area))):
-        img[i:f, max(0, pos - 2):pos + 3] = 0
+    for horizontal, minimo in ((True, largura_area), (False, altura_area)):
+        linhas = []
+        for pos, i, f in _segmentos(img, horizontal, max(15, int(0.8 * minimo))):
+            a, b = _faixa(img, pos, i, f, horizontal)
+            trecho = cinza[a:b + 1, i:f] if horizontal else cinza[i:f, a:b + 1]
+            linhas.append((a, b, i, f, b - a + 1, float(trecho.mean()) if trecho.size else 255.0))
+        for a, b, i, f, esp, tom in linhas:
+            outras = [l for l in linhas if l[0] != a]
+            if outras:
+                esp_outras = float(np.median([l[4] for l in outras]))
+                tom_outras = float(np.median([l[5] for l in outras]))
+                parece_curva = esp >= 1.5 * esp_outras and tom <= tom_outras - 25
+            else:
+                parece_curva = tom < 110  # linha escura sozinha: provavelmente a curva
+            if parece_curva:
+                continue
+            if horizontal:
+                img[max(0, a - 1):b + 2, i:f] = 0
+            else:
+                img[i:f, max(0, a - 1):b + 2] = 0
     # Componentes conectados: cada traço de um tracejado é um pedaço pequeno.
     # (Sem fechamento morfológico, que uniria os traços de tracejados finos.)
     n, rotulos_cc, stats, _ = cv2.connectedComponentsWithStats(img, connectivity=8)
@@ -332,7 +458,7 @@ def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto]) -> np.
     if maior == 0:
         return np.empty((0, 2))
     manter = [i + 1 for i, e in enumerate(extensao)
-              if i + 1 not in tracejados and e >= max(0.25 * maior, 0.08 * largura_area)]
+              if i + 1 not in tracejados and e >= max(0.08 * maior, 0.05 * largura_area)]
     mascara = np.isin(rotulos_cc, manter)
     return _seguir_linha(mascara)
 
@@ -456,13 +582,20 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
     _, binaria = cv2.threshold(cinza, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
     textos = ler_textos(img_bgr)
-    eixos = achar_eixos(binaria)
+    eixos = achar_eixos(binaria, textos)
     if eixos is None:
         res.avisos.append("Não foi possível encontrar os eixos do gráfico.")
         return res
 
     res.x_axis_label_text, res.y_axis_label_text = rotulos(textos, eixos)
     ex, ey, avisos = calibrar(textos, eixos, alt, larg)
+    if ex is None or ey is None:
+        # Números pequenos: lê de novo as faixas dos eixos ampliadas.
+        extras = _ocr_faixas_dos_eixos(img_bgr, eixos)
+        if extras:
+            textos = textos + extras
+            ex2, ey2, _ = calibrar(textos, eixos, alt, larg)
+            ex, ey = ex or ex2, ey or ey2
     res.avisos += avisos
     if ex:
         res.marcas_x = sorted(v for _, v in ex.marcas)
@@ -484,7 +617,7 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
                 res.marcas_y = [round(v, 6) for _, v in escala.marcas]
             res.avisos.append(f"O eixo {nome} não tem números: os valores foram estimados ({como}). Confira.")
 
-    curva = extrair_curva(binaria, eixos, textos)
+    curva = extrair_curva(binaria, eixos, textos, cinza)
     if len(curva) < 2:
         res.avisos.append("Não foi possível encontrar a linha do gráfico.")
         return res
@@ -504,7 +637,7 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
         t for t in np.split(curva, cortes)
         if len(t) >= max(5, 0.04 * larg)
         # Pedaços colados ao eixo X são sobra do próprio eixo (a ponta da seta, por exemplo).
-        and not np.all(np.abs(t[:, 1] - eixos.y_eixo_x) <= margem_eixo)
+        and not (np.all(np.abs(t[:, 1] - eixos.y_eixo_x) <= margem_eixo) and np.ptp(t[:, 1]) <= margem_eixo / 2)
     ]
     if not trechos:
         res.avisos.append("Não foi possível encontrar a linha do gráfico.")
