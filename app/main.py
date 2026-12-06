@@ -25,7 +25,7 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Upload
 from fastapi.responses import HTMLResponse
 
 from app.deteccao import DetectorML1
-from app.leitura import ler_grafico
+from app.leitura import achar_eixos, ler_grafico
 
 VERSAO = "1.0.0"
 TAMANHO_MAXIMO = 10 * 1024 * 1024  # 10 MB
@@ -65,6 +65,46 @@ async def ler_imagem(arquivo: UploadFile) -> np.ndarray:
     if img.shape[0] * img.shape[1] > PIXELS_MAXIMOS:
         raise HTTPException(status_code=413, detail="Imagem com resolução grande demais.")
     return img
+
+
+def recorte_do_grafico(img: np.ndarray, d) -> tuple[int, int, int, int]:
+    """Caixa (x1, y1, x2, y2) do recorte: a detecção com margem, estendida até o fim dos eixos.
+
+    O YOLO às vezes corta o topo do eixo Y ou a ponta do eixo X; aí o recorte
+    acompanha o traço do eixo na imagem inteira até ele acabar.
+    """
+    alt, larg = img.shape[:2]
+    mx, my = int(0.08 * (d.x2 - d.x1)), int(0.08 * (d.y2 - d.y1))
+    x1, y1 = max(0, d.x1 - mx), max(0, d.y1 - my)
+    x2, y2 = min(larg, d.x2 + mx), min(alt, d.y2 + my)
+    cinza = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    _, binaria = cv2.threshold(cinza, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    eixos = achar_eixos(binaria[y1:y2, x1:x2])
+    if eixos is None:
+        return x1, y1, x2, y2
+
+    def seguir(fixo: int, inicio: int, passo: int, vertical: bool) -> int:
+        """Anda pelo traço do eixo enquanto ele continua (tolera falhas de até 3 px)."""
+        pos, falhas, ultimo = inicio, 0, inicio
+        limite = alt if vertical else larg
+        while 0 <= pos < limite and falhas <= 3:
+            faixa = binaria[pos, max(0, fixo - 2):fixo + 3] if vertical else binaria[max(0, fixo - 2):fixo + 3, pos]
+            if (faixa > 127).any():
+                ultimo, falhas = pos, 0
+            else:
+                falhas += 1
+            pos += passo
+        return ultimo
+
+    folga = int(0.12 * max(d.x2 - d.x1, d.y2 - d.y1))  # espaço para rótulos e setas
+    eixo_y, eixo_x = x1 + int(eixos.x_eixo_y), y1 + int(eixos.y_eixo_x)
+    if eixos.y_topo <= 3:  # eixo Y encosta no topo do recorte
+        y1 = max(0, seguir(eixo_y, y1, -1, True) - folga)
+    if eixos.y_base >= (y2 - y1) - 4:  # encosta embaixo
+        y2 = min(alt, seguir(eixo_y, y2 - 1, 1, True) + folga)
+    if eixos.x_fim >= (x2 - x1) - 4:  # eixo X encosta na direita
+        x2 = min(larg, seguir(eixo_x, x2 - 1, 1, False) + folga)
+    return x1, y1, x2, y2
 
 
 @app.get("/")
@@ -108,9 +148,8 @@ async def processar(
     for d in detector().detectar(img, conf_min=confianca_minima):
         if d.classe != CLASSE_GRAFICO:
             continue
-        # Margem de 8%: o rótulo do eixo Y às vezes fica fora da caixa detectada.
-        mx, my = int(0.08 * (d.x2 - d.x1)), int(0.08 * (d.y2 - d.y1))
-        recorte = img[max(0, d.y1 - my):d.y2 + my, max(0, d.x1 - mx):d.x2 + mx]
+        rx1, ry1, rx2, ry2 = recorte_do_grafico(img, d)
+        recorte = img[ry1:ry2, rx1:rx2]
         if recorte.size == 0:
             continue
         item = d.como_dict()

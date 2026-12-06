@@ -87,3 +87,15 @@ def test_processa_questao_real():
             assert leitura["valores_estimados"] and leitura["x_data"] and leitura["avisos"]
         else:
             assert (leitura["x_data"], leitura["y_data"]) == (esperado[0], esperado[1])
+
+
+@pytest.mark.skipif(not (AQUI.parent / "modelos" / "ML1.onnx").exists(), reason="modelo ONNX ausente")
+def test_grafico_sem_numeros_e_estimado_e_recorte_estendido():
+    # O YOLO corta o topo deste gráfico; o recorte precisa seguir o eixo Y até o S0.
+    dados = (AQUI / "imagens" / "sem-numeros.webp").read_bytes()
+    g = cliente.post("/processar/?incluir_recortes=false", files={"file": ("g.webp", dados)}).json()["graficos"]
+    assert len(g) == 1
+    leitura = g[0]["leitura"]
+    assert leitura["valores_estimados"]
+    assert leitura["x_data"][0] == 0 and leitura["y_data"][0] > 6   # começa alto, em S0
+    assert leitura["y_data"][-1] < 0                                 # termina abaixo do eixo t
