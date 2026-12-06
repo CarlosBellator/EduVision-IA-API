@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teste da EduVision-IA API</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #6E7EAC; color: #1E1E1E; }
+  header { padding: 20px; text-align: center; color: #E6E6FA; }
+  header h1 { margin: 0; font-size: 2rem; }
+  main { max-width: 1000px; margin: 0 auto; padding: 0 16px 40px; }
+  .painel { background: #F4F6FC; border-radius: 20px; padding: 20px; margin-bottom: 20px; box-shadow: 0 4px 15px rgba(0,0,0,.2); }
+  label { font-weight: 600; display: block; margin: 8px 0 4px; }
+  input[type=password] { padding: 8px; border-radius: 8px; border: 1px solid #999; width: 260px; }
+  button { margin-top: 14px; padding: 10px 24px; border: 0; border-radius: 10px; background: #33447A; color: #fff; font-weight: 700; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  #original { max-width: 100%; margin-top: 14px; border-radius: 10px; display: none; }
+  .grafico { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+  .grafico img { width: 100%; border: 2px solid #B2DAFA; border-radius: 10px; background: #fff; }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+  td, th { border: 1px solid #B2DAFA; padding: 4px 8px; text-align: center; }
+  th { background: #95B8F6; }
+  .aviso { background: #FFF3CD; border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
+  .erro { color: #A00; font-weight: 600; }
+  canvas { width: 100%; background: #fff; border-radius: 10px; border: 2px solid #B2DAFA; margin-top: 10px; }
+  @media (max-width: 700px) { .grafico { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header><h1>EduVision-IA API</h1><p>Teste de detecção e leitura de gráficos</p></header>
+<main>
+  <div class="painel">
+    <label for="arquivo">Imagem da questão</label>
+    <input id="arquivo" type="file" accept="image/*">
+    <label for="token">Token (deixe em branco se a API estiver sem token)</label>
+    <input id="token" type="password" autocomplete="off">
+    <br><button id="enviar">Enviar</button> <span id="estado"></span>
+    <img id="original" alt="Imagem enviada">
+  </div>
+  <div id="resultados"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+$("arquivo").addEventListener("change", () => {
+  const f = $("arquivo").files[0];
+  if (f) { $("original").src = URL.createObjectURL(f); $("original").style.display = "block"; }
+});
+function esc(t) { const d = document.createElement("div"); d.textContent = t ?? ""; return d.innerHTML; }
+function desenhar(canvas, xs, ys, rx, ry) {
+  const c = canvas.getContext("2d"), W = canvas.width, H = canvas.height, m = 40;
+  c.clearRect(0, 0, W, H);
+  const minX = Math.min(0, ...xs), maxX = Math.max(...xs), minY = Math.min(0, ...ys), maxY = Math.max(...ys);
+  const px = (x) => m + (x - minX) / ((maxX - minX) || 1) * (W - 2 * m);
+  const py = (y) => H - m - (y - minY) / ((maxY - minY) || 1) * (H - 2 * m);
+  c.strokeStyle = "#333"; c.lineWidth = 1.5; c.beginPath();
+  c.moveTo(px(minX), py(0)); c.lineTo(W - m / 2, py(0)); c.moveTo(px(0), H - m / 2); c.lineTo(px(0), m / 2); c.stroke();
+  c.font = "13px sans-serif"; c.fillStyle = "#333";
+  c.fillText(rx || "x", W - m - 10, py(0) + 18); c.fillText(ry || "y", px(0) + 6, m / 2 + 10);
+  c.strokeStyle = "#E8623A"; c.lineWidth = 3; c.beginPath();
+  xs.forEach((x, i) => i ? c.lineTo(px(x), py(ys[i])) : c.moveTo(px(x), py(ys[i]))); c.stroke();
+  c.fillStyle = "#33447A";
+  xs.forEach((x, i) => { c.beginPath(); c.arc(px(x), py(ys[i]), 4, 0, 7); c.fill(); });
+}
+$("enviar").addEventListener("click", async () => {
+  const f = $("arquivo").files[0];
+  if (!f) { $("estado").textContent = "Escolha uma imagem."; return; }
+  const dados = new FormData(); dados.append("file", f);
+  const cab = {}; if ($("token").value) cab["Authorization"] = "Bearer " + $("token").value;
+  $("enviar").disabled = true; $("estado").textContent = "Processando…"; $("resultados").innerHTML = "";
+  const t0 = performance.now();
+  try {
+    const r = await fetch("processar/", { method: "POST", body: dados, headers: cab });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.status);
+    $("estado").textContent = `${j.graficos.length} gráfico(s) em ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+    j.graficos.forEach((g, n) => {
+      const L = g.leitura, div = document.createElement("div");
+      div.className = "painel";
+      const linhas = L.x_data.map((x, i) => `<tr><td>${x}</td><td>${L.y_data[i]}</td></tr>`).join("");
+      div.innerHTML = `<h2>Gráfico ${n + 1} <small>(confiança ${(g.confidence * 100).toFixed(0)}%)</small></h2>
+        <div class="grafico">
+          <div><img src="data:image/jpeg;base64,${g.recorte_jpeg_base64}" alt="Recorte do gráfico ${n + 1}"></div>
+          <div>
+            <p><b>Eixo X:</b> ${esc(L.x_axis_label_text) || "—"} &nbsp; <b>Eixo Y:</b> ${esc(L.y_axis_label_text) || "—"}</p>
+            ${L.x_data.length ? `<table><tr><th>x</th><th>y</th></tr>${linhas}</table><canvas width="440" height="260"></canvas>` : ""}
+            ${L.avisos.map((a) => `<div class="aviso">⚠️ ${esc(a)}</div>`).join("")}
+          </div>
+        </div>`;
+      $("resultados").appendChild(div);
+      if (L.x_data.length) desenhar(div.querySelector("canvas"), L.x_data, L.y_data, L.x_axis_label_text, L.y_axis_label_text);
+    });
+  } catch (e) {
+    $("estado").innerHTML = `<span class="erro">Erro: ${esc(e.message)}</span>`;
+  } finally { $("enviar").disabled = false; }
+});
+</script>
+</body>
+</html>

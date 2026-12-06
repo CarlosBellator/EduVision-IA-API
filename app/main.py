@@ -2,6 +2,7 @@
 
 Rotas:
 - GET  /                    estado da API
+- GET  /teste               página para testar no navegador
 - POST /detectar-grafico/   localiza os gráficos (formato compatível com o site atual)
 - POST /ler-grafico/        lê valores e rótulos de um gráfico já recortado
 - POST /processar/          detecta, recorta e lê todos os gráficos de uma imagem
@@ -16,10 +17,12 @@ import hmac
 import os
 from dataclasses import asdict
 from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi.responses import HTMLResponse
 
 from app.deteccao import DetectorML1
 from app.leitura import ler_grafico
@@ -67,6 +70,12 @@ async def ler_imagem(arquivo: UploadFile) -> np.ndarray:
 @app.get("/")
 def estado():
     return {"servico": "EduVision-IA API", "versao": VERSAO, "status": "ok"}
+
+
+@app.get("/teste", response_class=HTMLResponse, include_in_schema=False)
+def pagina_de_teste():
+    """Página simples para enviar uma imagem e ver a leitura."""
+    return (Path(__file__).parent / "teste.html").read_text(encoding="utf-8")
 
 
 @app.post("/detectar-grafico/", dependencies=[Depends(autorizar)])
