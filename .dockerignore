@@ -1,0 +1,5 @@
+.venv
+.git
+tests
+modelos/*.pt
+__pycache__
