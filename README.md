@@ -6,6 +6,7 @@ colorTo: blue
 sdk: docker
 app_port: 7860
 pinned: false
+license: agpl-3.0
 ---
 
 # EduVision-IA API
@@ -65,3 +66,11 @@ YOLO("ML1.pt").export(format="onnx", imgsz=640, simplify=True, opset=12)
 - Trechos da linha sobre o eixo X são deduzidos pelas pontas e geram aviso.
 - O OCR às vezes erra rótulos em itálico (por exemplo, `t (s)`).
 - Acerta 92–94% dos gráficos sintéticos de `tests/avaliacao.py` (187 de 200 com a semente 7). Também foi testada com questões de vestibular; fotos tortas ou com sombra ainda não foram avaliadas.
+
+## Licença
+
+Copyright © 2026 Carlos Eduardo Dias Carneiro e Pedro Miguel Moreira Loures.
+
+O código e o modelo `modelos/ML1.onnx` são distribuídos sob a [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). Quem modificar o programa e oferecê-lo como serviço pela rede deve disponibilizar o código-fonte da versão modificada aos usuários. O modelo foi treinado com o [Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics), que também usa a AGPL-3.0.
+
+As imagens usadas no treinamento vieram de livros didáticos e de provas do ENEM e não são redistribuídas neste repositório.
