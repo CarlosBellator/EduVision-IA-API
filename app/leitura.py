@@ -483,11 +483,89 @@ def _limpar_rotulo(r: str) -> str:
 
 # ---------------------------------------------------------------- curva
 
+def trechos_sobre_eixo_x(binaria: np.ndarray, eixos: Eixos, img_bgr: np.ndarray | None = None) -> list[tuple[int, int]]:
+    """Colunas (início, fim) em que a linha do gráfico passa por cima do eixo X.
+
+    Um móvel parado (v = 0 ou x = 0) desenha a linha sobre o eixo, e apagar o eixo
+    apagaria esse trecho junto. Ali, a faixa do eixo fica diferente do resto dele:
+    mais grossa (linha mais espessa que o eixo) ou de outra cor (linha colorida ou
+    cinza sobre o eixo preto). Risquinhos, grade e tracejados também engrossam o
+    eixo, mas só por poucas colunas; por isso só contam trechos compridos.
+    """
+    alt, larg = binaria.shape
+    a, b = eixos.faixa_x
+    inicio = eixos.faixa_y[1] + 4
+    fim = eixos.x_fim - max(8, int(0.08 * (eixos.x_fim - eixos.x_eixo_y)))  # sem a ponta da seta
+    if fim - inicio < 20:
+        return []
+    cols = np.arange(inicio, fim)
+    # Espessura do traço escuro que contém o eixo, em cada coluna. Os limites vêm da
+    # imagem binária; a espessura soma a escuridão em tons de cinza (com fração de
+    # pixel), para que a borda suavizada de um eixo fino não pareça engrossar.
+    y0 = max(0, a - 15)
+    janela = binaria[y0:min(alt, b + 16), inicio:fim] > 127
+    if img_bgr is not None:
+        cinza = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    else:
+        cinza = 255 - binaria
+    escuro = (255.0 - cinza[y0:min(alt, b + 16), inicio:fim].astype(float)) / 255.0
+    centro = (a + b) // 2 - y0
+    espessura = np.zeros(len(cols))
+    for k in range(len(cols)):
+        col = janela[:, k]
+        if not col[centro]:
+            continue
+        cima = centro
+        while cima > 0 and col[cima - 1]:
+            cima -= 1
+        baixo = centro
+        while baixo < len(col) - 1 and col[baixo + 1]:
+            baixo += 1
+        espessura[k] = escuro[max(0, cima - 2):baixo + 3, k].sum()
+    base = float(np.median(espessura[espessura > 0])) if (espessura > 0).any() else float(b - a + 1)
+    # Se a linha cobre quase todo o eixo, a mediana já é a espessura dela: os dois eixos
+    # costumam ter a mesma espessura, e o eixo Y fica fora da área da linha.
+    ya, yb = eixos.faixa_y
+    alt_y = eixos.y_eixo_x - eixos.y_topo
+    linhas_y = range(max(0, eixos.y_topo + alt_y // 10), min(alt, eixos.y_eixo_x - alt_y // 10))
+    esp_y = float(np.median([(255.0 - cinza[r, max(0, ya - 2):yb + 3].astype(float)).sum() / 255.0
+                             for r in linhas_y])) if len(linhas_y) > 5 else base
+    if base - esp_y >= max(2.5, 0.6 * esp_y):
+        base = esp_y
+    marcado = espessura >= base + max(0.8, 0.25 * base)
+    # Cor: compara o pixel mais escuro de cada coluna da faixa do eixo X com o mais
+    # escuro do eixo Y, que a linha não cobre (em eixos finos o miolo suavizado varia).
+    if img_bgr is not None and len(linhas_y) > 5:
+        def mais_escuro(trecho: np.ndarray) -> np.ndarray:  # (n, m, 3) -> (n, 3), escuro ao longo de m
+            idx = trecho.sum(axis=2).argmin(axis=1)
+            return trecho[np.arange(trecho.shape[0]), idx].astype(float)
+        cor_eixo = np.median(mais_escuro(img_bgr[list(linhas_y), max(0, ya - 1):yb + 2]), axis=0)
+        faixa = img_bgr[max(0, a - 1):b + 2, inicio:fim].transpose(1, 0, 2)  # (colunas, linhas, 3)
+        diferenca = np.linalg.norm(mais_escuro(faixa) - cor_eixo, axis=1)
+        marcado |= diferenca > 70
+    # Só trechos compridos (une falhas de até 3 colunas).
+    minimo = max(10, int(0.04 * (eixos.x_fim - eixos.x_eixo_y)))
+    trechos, atual, falhas = [], None, 0
+    for k, m in enumerate(marcado):
+        if m:
+            atual = [k, k] if atual is None else [atual[0], k]
+            falhas = 0
+        elif atual is not None:
+            falhas += 1
+            if falhas > 3:
+                trechos.append(atual)
+                atual, falhas = None, 0
+    if atual is not None:
+        trechos.append(atual)
+    return [(int(cols[i]), int(cols[f])) for i, f in trechos if f - i + 1 >= minimo]
+
+
 def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto], cinza: np.ndarray | None = None,
-                  info: dict | None = None) -> np.ndarray:
+                  info: dict | None = None, img_bgr: np.ndarray | None = None) -> np.ndarray:
     """Pontos (x, y) em pixels da curva principal, um por coluna.
 
-    Em ``info["varias_linhas"]`` fica True quando o gráfico parece ter mais de uma linha.
+    Em ``info["varias_linhas"]`` fica True quando o gráfico parece ter mais de uma linha,
+    e em ``info["sobre_eixo_x"]``, os trechos em que a linha passa por cima do eixo X.
     """
     if cinza is None:
         cinza = 255 - binaria
@@ -546,6 +624,13 @@ def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto], cinza:
                 img[max(0, a - 1):b + 2, i:f] = 0
             else:
                 img[i:f, max(0, a - 1):b + 2] = 0
+    # Devolve os trechos em que a linha passa por cima do eixo X (apagados junto com ele).
+    sobre_eixo = trechos_sobre_eixo_x(binaria, eixos, img_bgr)
+    if info is not None:
+        info["sobre_eixo_x"] = sobre_eixo
+    meia = max(1, (eixos.faixa_x[1] - eixos.faixa_x[0] + 1) // 2)
+    for x0, x1 in sobre_eixo:
+        img[max(0, eixos.y_eixo_x - meia):eixos.y_eixo_x + meia + 1, x0:x1 + 1] = 255
     # Componentes conectados: cada traço de um tracejado é um pedaço pequeno.
     # (Sem fechamento morfológico, que uniria os traços de tracejados finos.)
     n, rotulos_cc, stats, _ = cv2.connectedComponentsWithStats(img, connectivity=8)
@@ -792,7 +877,7 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
             res.avisos.append(f"O eixo {nome} não tem números: os valores foram estimados ({como}). Confira.")
 
     info: dict = {}
-    curva = extrair_curva(binaria, eixos, textos, cinza, info)
+    curva = extrair_curva(binaria, eixos, textos, cinza, info, img_bgr)
     if info.get("varias_linhas"):
         res.avisos.append("O gráfico parece ter mais de uma linha: só uma foi lida. Confira ou digite os valores das outras.")
     if len(curva) < 2:

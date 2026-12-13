@@ -150,5 +150,41 @@ def test_limpa_numero_grudado_no_rotulo(lido, esperado):
 
 # ---------------------------------------------------------------- 7. versão
 
+# ---------------------------------------------------------------- 1.2.0: linha sobre o eixo X
+PARADOS = [
+    ("para_no_fim", [0, 2, 4, 7], [6, 6, 0, 0]),       # o móvel para: v = 0 de 4 a 7 s
+    ("parte_parado", [0, 3, 6], [0, 0, 6]),           # começa parado e depois acelera
+    ("para_e_volta", [0, 2, 5, 7], [4, 0, 0, 4]),      # trecho parado no meio
+]
+
+
+@pytest.mark.parametrize("cor", ["black", "#1F4E9C", "#555555"])
+@pytest.mark.parametrize("nome,xs,ys", PARADOS, ids=[p[0] for p in PARADOS])
+def test_trecho_sobre_o_eixo_x_e_lido(nome, xs, ys, cor):
+    fig, ax = plt.subplots(figsize=(5, 3.6), dpi=110)
+    ax.plot(xs, ys, color=cor, linewidth=2.2, zorder=3, clip_on=False)
+    ax.set_xlim(0, 8.6); ax.set_ylim(0, 8.6)
+    ax.set_xticks(range(0, 9)); ax.set_yticks(range(0, 9, 2))
+    ax.set_xlabel("t (s)"); ax.set_ylabel("v (m/s)")
+    for lado in ("top", "right"):
+        ax.spines[lado].set_visible(False)
+    buf = io.BytesIO(); fig.savefig(buf, format="png"); plt.close(fig)
+    img = cv2.imdecode(np.frombuffer(buf.getvalue(), np.uint8), cv2.IMREAD_COLOR)
+    r = ler_grafico(img)
+    lidos = list(zip(r.x_data, r.y_data))
+    for x, y in zip(xs, ys):
+        assert any(abs(a - x) <= 0.2 and abs(b - y) <= 0.4 for a, b in lidos), (x, y, lidos)
+    assert len(lidos) - len(xs) <= 2, lidos
+
+
+@pytest.mark.parametrize("caso", CASOS, ids=[c[0] for c in CASOS])
+def test_sem_trecho_sobre_o_eixo_nada_e_inventado(caso):
+    # Gráficos que nunca tocam o eixo X por um trecho não ganham pontos em y = 0.
+    _, xs, ys, *_ = caso
+    r = ler_grafico(desenhar(*caso[1:]))
+    zeros_esperados = sum(1 for y in ys if y == 0)
+    assert sum(1 for y in r.y_data if abs(y) < 1e-9) <= zeros_esperados + 1
+
+
 def test_versao():
     assert cliente.get("/").json()["versao"] == "1.1.0"

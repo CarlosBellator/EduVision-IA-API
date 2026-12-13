@@ -23,7 +23,7 @@ def desenhar(xs, ys, rot_x, rot_y, mx, my, virgula, grade, tamanho=(5, 3.6), dpi
              outras=(), guias=True) -> np.ndarray:
     """Desenha o gráfico. ``outras``: linhas a mais, como pares (xs, ys); ``guias``: tracejados até os eixos."""
     fig, ax = plt.subplots(figsize=tamanho, dpi=dpi)
-    ax.plot(xs, ys, color="black", linewidth=2.2)
+    ax.plot(xs, ys, color="black", linewidth=2.2, zorder=3, clip_on=False)
     for oxs, oys in outras:
         ax.plot(oxs, oys, color="black", linewidth=2.2)
     for x, y in zip(xs[1:-1] if guias else [], ys[1:-1] if guias else []):
