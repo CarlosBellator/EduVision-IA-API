@@ -30,7 +30,7 @@ from PIL import Image, UnidentifiedImageError
 from app.deteccao import DetectorML1
 from app.leitura import achar_eixos, ler_grafico
 
-VERSAO = "1.0.0"
+VERSAO = "1.1.0"
 TAMANHO_MAXIMO = 10 * 1024 * 1024  # 10 MB
 PIXELS_MAXIMOS = 40_000_000
 CLASSE_GRAFICO = os.environ.get("CLASSE_GRAFICO", "grafico")
