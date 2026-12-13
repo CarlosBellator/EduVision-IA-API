@@ -25,8 +25,9 @@ O resultado é um ponto de partida: os valores devem ser conferidos pelo usuári
 | Rota | Entrada | Saída |
 |---|---|---|
 | `GET /` | | estado da API |
+| `GET /teste` | | página para enviar uma imagem e ver a leitura no navegador |
 | `POST /detectar-grafico/` | `file` (imagem da questão) | `{"results": [{"class", "confidence", "box": {x1, y1, x2, y2}}]}`, formato que o site já usa |
-| `POST /ler-grafico/` | `file` (gráfico recortado) | `x_data`, `y_data`, `x_axis_label_text`, `y_axis_label_text`, `marcas_x`, `marcas_y`, `avisos` |
+| `POST /ler-grafico/` | `file` (gráfico recortado) | `x_data`, `y_data`, `x_axis_label_text`, `y_axis_label_text`, `marcas_x`, `marcas_y`, `valores_estimados`, `avisos` |
 | `POST /processar/` | `file` (imagem da questão) | cada gráfico com a caixa, a leitura e o recorte em JPEG base64 |
 
 A documentação interativa fica em `/docs`.
@@ -44,6 +45,7 @@ uv venv -p 3.12 .venv
 uv pip install -p .venv -r requirements-dev.txt
 .venv/bin/uvicorn app.main:app --port 7860
 .venv/bin/python -m pytest -q
+.venv/bin/python -m tests.avaliacao 200 7   # 200 gráficos sintéticos aleatórios
 ```
 
 Ou com Docker: `docker build -t eduvision-api . && docker run -p 7860:7860 -e API_TOKEN=... eduvision-api`.
@@ -59,7 +61,7 @@ YOLO("ML1.pt").export(format="onnx", imgsz=640, simplify=True, opset=12)
 
 ## Limitações conhecidas
 
-- Gráficos sem números nos eixos não podem ser lidos: a API devolve um aviso para digitação manual.
+- Sem números nos eixos, a escala é estimada pelas marcações ou pela grade (cada intervalo vale 1) e, sem elas, de 0 a 10. A resposta traz `valores_estimados: true` e um aviso.
 - Trechos da linha sobre o eixo X são deduzidos pelas pontas e geram aviso.
 - O OCR às vezes erra rótulos em itálico (por exemplo, `t (s)`).
-- Testado com gráficos de livros e vestibulares e com gráficos sintéticos; fotos tortas ou com sombra ainda não foram avaliadas.
+- Acerta 92–94% dos gráficos sintéticos de `tests/avaliacao.py` (187 de 200 com a semente 7). Também foi testada com questões de vestibular; fotos tortas ou com sombra ainda não foram avaliadas.
