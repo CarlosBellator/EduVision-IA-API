@@ -1,4 +1,4 @@
-"""Testes das correções da versão 1.1.0."""
+"""Testes das correções da versões 1.1.0 e 1.2.0."""
 import io
 
 import cv2
@@ -187,4 +187,4 @@ def test_sem_trecho_sobre_o_eixo_nada_e_inventado(caso):
 
 
 def test_versao():
-    assert cliente.get("/").json()["versao"] == "1.1.0"
+    assert cliente.get("/").json()["versao"] == "1.2.0"

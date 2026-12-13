@@ -2,7 +2,7 @@
 
 Todas as mudanças relevantes da EduVision-IA API. Versões no formato [SemVer](https://semver.org/lang/pt-BR/).
 
-## [Não publicado]
+## [1.2.0] — 2026-12-13
 
 ### Leitura
 - O trecho da linha que passa por cima do eixo X (móvel parado, v = 0 ou x = 0) passa a ser lido. Antes ele era apagado junto com o eixo. O trecho é achado onde o eixo fica mais grosso ou muda de cor, comparado com o eixo Y.
