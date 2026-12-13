@@ -73,4 +73,4 @@ Copyright © 2026 Carlos Eduardo Dias Carneiro e Pedro Miguel Moreira Loures.
 
 O código e o modelo `modelos/ML1.onnx` são distribuídos sob a [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). Quem modificar o programa e oferecê-lo como serviço pela rede deve disponibilizar o código-fonte da versão modificada aos usuários. O modelo foi treinado com o [Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics), que também usa a AGPL-3.0.
 
-As imagens usadas no treinamento vieram de livros didáticos e de provas do ENEM e não são redistribuídas neste repositório.
+As imagens usadas no treinamento e as questões reais dos testes (`tests/imagens/`) vieram de livros didáticos, listas de exercícios e provas, e não são redistribuídas neste repositório. Sem elas, os testes que dependem dessas imagens são pulados; os demais usam gráficos sintéticos (`tests/sinteticos.py`).
