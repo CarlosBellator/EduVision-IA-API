@@ -51,6 +51,15 @@ uv pip install -p .venv -r requirements-dev.txt
 .venv/bin/python -m tests.avaliacao 200 7   # 200 gráficos sintéticos aleatórios
 ```
 
+### Validação com questões reais
+
+```bash
+.venv/bin/python tests/coletar_questoes.py    # baixa as questões de MUV com imagem
+.venv/bin/python -m tests.validar_questoes    # detecta, lê e compara com o gabarito
+```
+
+`tests/coletar_questoes.py` lê as páginas de exercícios de cinemática do Brasil Escola e do Mundo Educação (o robots.txt dos dois permite), com 2 s entre os acessos, e salva as imagens e o `questoes.json` em `tests/imagens/questoes_muv/`, que não vai para o repositório. `tests/validar_questoes.py` faz o mesmo que a rota `/processar/` em cada imagem e compara a leitura com `tests/gabarito_questoes_muv.json`, feito à mão olhando cada figura. O resultado fica em `relatorio.html`, com a imagem, o recorte, a leitura e o enunciado lado a lado.
+
 Ou com Docker: `docker build -t eduvision-api . && docker run -p 7860:7860 -e API_TOKEN=... eduvision-api`.
 
 ## Modelo
@@ -69,7 +78,8 @@ YOLO("ML1.pt").export(format="onnx", imgsz=640, simplify=True, opset=12)
 - Fotos tortas até 12° são endireitadas, com aviso; acima disso, a foto precisa ser refeita.
 - Com mais de uma linha no gráfico, só uma é lida, e a resposta avisa. Em escala logarítmica, a leitura supõe escala linear e também avisa.
 - O OCR às vezes erra rótulos em itálico (por exemplo, `t (s)`).
-- Acerta 92–94% dos gráficos sintéticos de `tests/avaliacao.py` (187 de 200 com a semente 7). Também foi testada com questões de vestibular; fotos tortas ou com sombra ainda não foram avaliadas.
+- Acerta 92–95% dos gráficos sintéticos de `tests/avaliacao.py` (380 de 400 com a semente 1, na versão 1.2.0).
+- Em 14 gráficos de questões reais de MUV (10 figuras diferentes), lê 12 certo. Erra quando há uma linha-guia horizontal que parece a curva e quando há duas retas. O ML1 também marcou como gráfico 3 de 7 imagens que não eram (2 tabelas e 1 foto). Fotos tortas ou com sombra ainda não foram avaliadas com questões reais.
 
 ## Licença
 
