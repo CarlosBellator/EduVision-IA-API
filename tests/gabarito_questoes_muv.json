@@ -1,0 +1,19 @@
+{
+ "br-11181-1.jpg#1": {"x": [0, 8.7], "y": [10, -7.3], "passo_x": 5, "passo_y": 10, "nota": "ponta final sem valor; estimada na figura"},
+ "br-11935-1.png#1": {"x": [0, 9.3], "y": [10, -7.1], "passo_x": 5, "passo_y": 10, "nota": "mesma figura de br-11181, outra resolução"},
+ "br-17257-1.jpg#1": {"x": [0, 9.5], "y": [10, -7.2], "passo_x": 5, "passo_y": 10, "nota": "mesma figura de br-11181"},
+ "mu-783-1.jpg#1": {"x": [0, 8.8], "y": [10, -7.1], "passo_x": 5, "passo_y": 10, "nota": "mesma figura de br-11181, fundo cinza"},
+ "br-12283-1.jpg#1": {"x": [0, 12], "y": [5, 20], "passo_x": 2, "passo_y": 5},
+ "br-18972-1.jpg#1": {"x": [0, 12], "y": [5, 20], "passo_x": 2, "passo_y": 5, "nota": "mesma figura de br-12283, cinza claro"},
+ "br-12284-1.jpg#1": {"x": [0, 3, 8, 10], "y": [-2, 4, 4, 0], "passo_x": 1, "passo_y": 2},
+ "br-12285-1.jpg#1": {"x": [0, 20, 40, 50], "y": [0, 30, 30, 0], "passo_x": 10, "passo_y": 10},
+ "br-2460-1.gif#1": {"x": [0, 1, 2, 3], "y": [0, 90, 60, 90], "passo_x": 0.5, "passo_y": 30},
+ "mu-6249-1.jpg#1": {"x": [0, 5], "y": [20, 30], "passo_x": 5, "passo_y": 10},
+ "br-2459-1.gif#1": {"duas_curvas": true, "nota": "duas retas (A e B); o eixo t não está em v = 0"},
+ "mu-6246-1.jpg#1": {"forma": "sobe", "nota": "sem números"},
+ "mu-6247-1.jpg#1": {"forma": "desce", "nota": "sem números"},
+ "mu-6248-1.jpg#1": {"forma": "sobe", "nota": "sem números; parábola"},
+ "br-1749-1.gif#1": {"nao_e_grafico": true, "nota": "tabela"},
+ "br-2308-1.gif#1": {"nao_e_grafico": true, "nota": "tabela"},
+ "br-18973-1.jpg#1": {"nao_e_grafico": true, "nota": "foto de avião"}
+}
