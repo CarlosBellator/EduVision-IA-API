@@ -19,10 +19,14 @@ CASOS = [
 ]
 
 
-def desenhar(xs, ys, rot_x, rot_y, mx, my, virgula, grade, tamanho=(5, 3.6), dpi=110) -> np.ndarray:
+def desenhar(xs, ys, rot_x, rot_y, mx, my, virgula, grade, tamanho=(5, 3.6), dpi=110,
+             outras=(), guias=True) -> np.ndarray:
+    """Desenha o gráfico. ``outras``: linhas a mais, como pares (xs, ys); ``guias``: tracejados até os eixos."""
     fig, ax = plt.subplots(figsize=tamanho, dpi=dpi)
-    ax.plot(xs, ys, color="black", linewidth=2.2)
-    for x, y in zip(xs[1:-1], ys[1:-1]):
+    ax.plot(xs, ys, color="black", linewidth=2.2, zorder=3, clip_on=False)
+    for oxs, oys in outras:
+        ax.plot(oxs, oys, color="black", linewidth=2.2)
+    for x, y in zip(xs[1:-1] if guias else [], ys[1:-1] if guias else []):
         ax.plot([x, x], [my[0], y], "k--", linewidth=0.8)
         ax.plot([mx[0], x], [y, y], "k--", linewidth=0.8)
     ax.set_xlim(mx[0], mx[-1] + (mx[1] - mx[0]) * 0.6)

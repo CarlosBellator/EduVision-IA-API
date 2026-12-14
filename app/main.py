@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import base64
 import hmac
+import io
 import os
+import warnings
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
@@ -23,11 +25,12 @@ import cv2
 import numpy as np
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import HTMLResponse
+from PIL import Image, UnidentifiedImageError
 
 from app.deteccao import DetectorML1
 from app.leitura import achar_eixos, ler_grafico
 
-VERSAO = "1.0.0"
+VERSAO = "1.2.0"
 TAMANHO_MAXIMO = 10 * 1024 * 1024  # 10 MB
 PIXELS_MAXIMOS = 40_000_000
 CLASSE_GRAFICO = os.environ.get("CLASSE_GRAFICO", "grafico")
@@ -55,14 +58,34 @@ def autorizar(authorization: str | None = Header(default=None), x_api_key: str |
         raise HTTPException(status_code=401, detail="Token inválido ou ausente.")
 
 
+def dimensoes(dados: bytes) -> tuple[int, int]:
+    """Largura e altura lidas só do cabeçalho do arquivo, sem decodificar a imagem.
+
+    Um arquivo pequeno pode declarar uma resolução enorme ("bomba de descompressão"):
+    decodificá-lo antes de conferir o tamanho consumiria gigabytes de memória.
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)  # o limite é conferido abaixo
+            with Image.open(io.BytesIO(dados)) as im:
+                return im.size
+    except Image.DecompressionBombError:
+        raise HTTPException(status_code=413, detail="Imagem com resolução grande demais.") from None
+    except (UnidentifiedImageError, OSError, ValueError):
+        raise HTTPException(status_code=415, detail="Arquivo não é uma imagem válida.") from None
+
+
 async def ler_imagem(arquivo: UploadFile) -> np.ndarray:
     dados = await arquivo.read(TAMANHO_MAXIMO + 1)
     if len(dados) > TAMANHO_MAXIMO:
         raise HTTPException(status_code=413, detail="Imagem maior que 10 MB.")
+    largura, altura = dimensoes(dados)
+    if largura * altura > PIXELS_MAXIMOS:
+        raise HTTPException(status_code=413, detail="Imagem com resolução grande demais.")
     img = cv2.imdecode(np.frombuffer(dados, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise HTTPException(status_code=415, detail="Arquivo não é uma imagem válida.")
-    if img.shape[0] * img.shape[1] > PIXELS_MAXIMOS:
+    if img.shape[0] * img.shape[1] > PIXELS_MAXIMOS:  # cabeçalho que mente sobre o tamanho
         raise HTTPException(status_code=413, detail="Imagem com resolução grande demais.")
     return img
 

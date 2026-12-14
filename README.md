@@ -17,7 +17,9 @@ API do EduVision IA. Encontra gráficos de cinemática numa imagem e lê os valo
 |---|---|
 | Detecção dos gráficos | Modelo próprio **ML1** (YOLOv8), exportado para ONNX |
 | Números e rótulos dos eixos | OCR com **RapidOCR** (ONNX) |
-| Eixos, curva e escala | **OpenCV**: eixos por morfologia, escala por ajuste robusto (tipo RANSAC), curva por componentes conectados, sem grade e sem tracejados |
+| Eixos, curva e escala | **OpenCV**: endireita fotos tortas, eixos por morfologia, escala por ajuste robusto (tipo RANSAC), curva por componentes conectados, sem grade e sem tracejados |
+
+As mudanças de cada versão estão no [CHANGELOG](CHANGELOG.md).
 
 O resultado é um ponto de partida: os valores devem ser conferidos pelo usuário antes de gerar a peça. Quando alguma etapa falha, a resposta traz `avisos`.
 
@@ -64,6 +66,8 @@ YOLO("ML1.pt").export(format="onnx", imgsz=640, simplify=True, opset=12)
 
 - Sem números nos eixos, a escala é estimada pelas marcações ou pela grade (cada intervalo vale 1) e, sem elas, de 0 a 10. A resposta traz `valores_estimados: true` e um aviso.
 - Trechos da linha sobre o eixo X são deduzidos pelas pontas e geram aviso.
+- Fotos tortas até 12° são endireitadas, com aviso; acima disso, a foto precisa ser refeita.
+- Com mais de uma linha no gráfico, só uma é lida, e a resposta avisa. Em escala logarítmica, a leitura supõe escala linear e também avisa.
 - O OCR às vezes erra rótulos em itálico (por exemplo, `t (s)`).
 - Acerta 92–94% dos gráficos sintéticos de `tests/avaliacao.py` (187 de 200 com a semente 7). Também foi testada com questões de vestibular; fotos tortas ou com sombra ainda não foram avaliadas.
 

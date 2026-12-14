@@ -117,6 +117,60 @@ def como_numero(texto: str) -> float | None:
     return float(t.replace(",", "."))
 
 
+# ---------------------------------------------------------------- inclinação
+
+INCLINACAO_MAXIMA = 12.0  # graus; acima disso, a foto precisa ser refeita
+
+
+def medir_inclinacao(binaria: np.ndarray) -> float | None:
+    """Inclinação dos eixos em graus (positiva quando a imagem está girada no sentido horário).
+
+    Usa as linhas retas longas (Hough). Numa foto torta, as linhas quase horizontais
+    e as quase verticais giram juntas, pelo mesmo ângulo. Uma linha da curva
+    inclinada não tem uma vertical acompanhando, então só conta quando as duas
+    direções concordam.
+    """
+    alt, larg = binaria.shape
+    minimo = int(0.3 * min(alt, larg))
+    linhas = cv2.HoughLinesP(binaria, 1, np.pi / 720, threshold=max(30, minimo // 2),
+                             minLineLength=minimo, maxLineGap=4)
+    if linhas is None:
+        return None
+    horizontais, verticais = [], []
+    for x1, y1, x2, y2 in linhas.reshape(-1, 4):
+        ang = float(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+        comp = float(np.hypot(x2 - x1, y2 - y1))
+        ang = (ang + 90) % 180 - 90  # entre -90 e 90
+        if abs(ang) <= INCLINACAO_MAXIMA + 1:
+            horizontais.append((ang, comp))
+        elif abs(abs(ang) - 90) <= INCLINACAO_MAXIMA + 1:
+            verticais.append((ang - 90 if ang > 0 else ang + 90, comp))
+    if not horizontais or not verticais:
+        return None
+
+    def mediana_ponderada(pares):
+        pares = sorted(pares)
+        pesos = np.cumsum([c for _, c in pares])
+        return pares[int(np.searchsorted(pesos, pesos[-1] / 2))][0]
+
+    h, v = mediana_ponderada(horizontais), mediana_ponderada(verticais)
+    if abs(h - v) > 1.5:
+        return None
+    return (h + v) / 2
+
+
+def girar(img: np.ndarray, graus: float, fundo=255) -> np.ndarray:
+    """Gira a imagem (anti-horário para graus positivos) sem cortar os cantos."""
+    alt, larg = img.shape[:2]
+    m = cv2.getRotationMatrix2D((larg / 2, alt / 2), graus, 1.0)
+    c, s = abs(m[0, 0]), abs(m[0, 1])
+    nova_larg, nova_alt = int(alt * s + larg * c), int(alt * c + larg * s)
+    m[0, 2] += nova_larg / 2 - larg / 2
+    m[1, 2] += nova_alt / 2 - alt / 2
+    valor = (fundo,) * 3 if img.ndim == 3 else fundo
+    return cv2.warpAffine(img, m, (nova_larg, nova_alt), flags=cv2.INTER_CUBIC, borderValue=valor)
+
+
 # ---------------------------------------------------------------- eixos
 
 @dataclass
@@ -269,6 +323,23 @@ def _ajustar(pares: list[tuple[float, float]]) -> Escala | None:
     return Escala(float(a), float(b), [p for p, k in zip(pares, ok) if k])
 
 
+def _parece_logaritmica(pares: list[tuple[float, float]]) -> bool:
+    """Marcações igualmente espaçadas cujos valores se multiplicam (1, 10, 100 ou 1, 2, 4, 8)."""
+    por_valor = sorted({v: p for p, v in pares}.items())
+    if len(por_valor) < 3 or por_valor[0][0] <= 0:
+        return False
+    valores = np.array([v for v, _ in por_valor])
+    pixels = np.array([p for _, p in por_valor])
+    razoes = valores[1:] / valores[:-1]
+    diferencas = np.diff(valores)
+    espacos = np.abs(np.diff(pixels))
+    return bool(
+        razoes.min() >= 1.8 and razoes.max() <= 1.25 * razoes.min()       # razão constante
+        and diferencas.max() >= 2 * diferencas.min()                        # diferença não constante
+        and espacos.min() > 3 and espacos.max() <= 1.35 * espacos.min()     # marcações regulares
+    )
+
+
 def calibrar(textos: list[Texto], eixos: Eixos, alt: int, larg: int):
     tol_x = 0.12 * alt   # distância máxima dos números abaixo do eixo X
     tol_y = 0.18 * larg  # distância máxima dos números à esquerda do eixo Y
@@ -290,6 +361,10 @@ def calibrar(textos: list[Texto], eixos: Eixos, alt: int, larg: int):
         elif esquerda and eixos.y_topo - 10 <= t.cy <= eixos.y_base + 10:
             ny.append((t.cy, v))
     avisos = []
+    for nome, pares in (("X", nx), ("Y", ny)):
+        if _parece_logaritmica(pares):
+            avisos.append(f"Os números do eixo {nome} crescem multiplicando (como 1, 10, 100): o eixo parece estar "
+                          "em escala logarítmica, e a leitura supõe escala linear. Confira os valores.")
     if origem is not None:
         _, v = origem
         # O número do canto vale para os dois eixos na origem.
@@ -394,13 +469,104 @@ def _limpar_rotulo(r: str) -> str:
     # A ponta da seta do eixo costuma ser lida como "A" ou "^" grudado no rótulo.
     r = re.sub(r"(\))\s*[A^▲△>]+$", r"\1", r)
     r = re.sub(r"^[\^▲△<]+\s*", "", r)
+    # Número de uma marcação grudado no rótulo ("4 t (s)", "t (s) 5", "10v (m/s)"):
+    # só sai quando o que sobra ainda é um rótulo com unidade entre parênteses.
+    unidade = r"[^\W\d_][\w²³/]*\s?\(.+\)"
+    m = re.fullmatch(rf"[−–-]?\d+(?:[.,]\d+)?\s*({unidade})", r)
+    if m:
+        r = m.group(1)
+    m = re.fullmatch(rf"({unidade})\s*[−–-]?\d+(?:[.,]\d+)?", r)
+    if m:
+        r = m.group(1)
     return r.strip()
 
 
 # ---------------------------------------------------------------- curva
 
-def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto], cinza: np.ndarray | None = None) -> np.ndarray:
-    """Pontos (x, y) em pixels da curva principal, um por coluna."""
+def trechos_sobre_eixo_x(binaria: np.ndarray, eixos: Eixos, img_bgr: np.ndarray | None = None) -> list[tuple[int, int]]:
+    """Colunas (início, fim) em que a linha do gráfico passa por cima do eixo X.
+
+    Um móvel parado (v = 0 ou x = 0) desenha a linha sobre o eixo, e apagar o eixo
+    apagaria esse trecho junto. Ali, a faixa do eixo fica diferente do resto dele:
+    mais grossa (linha mais espessa que o eixo) ou de outra cor (linha colorida ou
+    cinza sobre o eixo preto). Risquinhos, grade e tracejados também engrossam o
+    eixo, mas só por poucas colunas; por isso só contam trechos compridos.
+    """
+    alt, larg = binaria.shape
+    a, b = eixos.faixa_x
+    inicio = eixos.faixa_y[1] + 4
+    fim = eixos.x_fim - max(8, int(0.08 * (eixos.x_fim - eixos.x_eixo_y)))  # sem a ponta da seta
+    if fim - inicio < 20:
+        return []
+    cols = np.arange(inicio, fim)
+    # Espessura do traço escuro que contém o eixo, em cada coluna. Os limites vêm da
+    # imagem binária; a espessura soma a escuridão em tons de cinza (com fração de
+    # pixel), para que a borda suavizada de um eixo fino não pareça engrossar.
+    y0 = max(0, a - 15)
+    janela = binaria[y0:min(alt, b + 16), inicio:fim] > 127
+    if img_bgr is not None:
+        cinza = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    else:
+        cinza = 255 - binaria
+    escuro = (255.0 - cinza[y0:min(alt, b + 16), inicio:fim].astype(float)) / 255.0
+    centro = (a + b) // 2 - y0
+    espessura = np.zeros(len(cols))
+    for k in range(len(cols)):
+        col = janela[:, k]
+        if not col[centro]:
+            continue
+        cima = centro
+        while cima > 0 and col[cima - 1]:
+            cima -= 1
+        baixo = centro
+        while baixo < len(col) - 1 and col[baixo + 1]:
+            baixo += 1
+        espessura[k] = escuro[max(0, cima - 2):baixo + 3, k].sum()
+    base = float(np.median(espessura[espessura > 0])) if (espessura > 0).any() else float(b - a + 1)
+    # Se a linha cobre quase todo o eixo, a mediana já é a espessura dela: os dois eixos
+    # costumam ter a mesma espessura, e o eixo Y fica fora da área da linha.
+    ya, yb = eixos.faixa_y
+    alt_y = eixos.y_eixo_x - eixos.y_topo
+    linhas_y = range(max(0, eixos.y_topo + alt_y // 10), min(alt, eixos.y_eixo_x - alt_y // 10))
+    esp_y = float(np.median([(255.0 - cinza[r, max(0, ya - 2):yb + 3].astype(float)).sum() / 255.0
+                             for r in linhas_y])) if len(linhas_y) > 5 else base
+    if base - esp_y >= max(2.5, 0.6 * esp_y):
+        base = esp_y
+    marcado = espessura >= base + max(0.8, 0.25 * base)
+    # Cor: compara o pixel mais escuro de cada coluna da faixa do eixo X com o mais
+    # escuro do eixo Y, que a linha não cobre (em eixos finos o miolo suavizado varia).
+    if img_bgr is not None and len(linhas_y) > 5:
+        def mais_escuro(trecho: np.ndarray) -> np.ndarray:  # (n, m, 3) -> (n, 3), escuro ao longo de m
+            idx = trecho.sum(axis=2).argmin(axis=1)
+            return trecho[np.arange(trecho.shape[0]), idx].astype(float)
+        cor_eixo = np.median(mais_escuro(img_bgr[list(linhas_y), max(0, ya - 1):yb + 2]), axis=0)
+        faixa = img_bgr[max(0, a - 1):b + 2, inicio:fim].transpose(1, 0, 2)  # (colunas, linhas, 3)
+        diferenca = np.linalg.norm(mais_escuro(faixa) - cor_eixo, axis=1)
+        marcado |= diferenca > 70
+    # Só trechos compridos (une falhas de até 3 colunas).
+    minimo = max(10, int(0.04 * (eixos.x_fim - eixos.x_eixo_y)))
+    trechos, atual, falhas = [], None, 0
+    for k, m in enumerate(marcado):
+        if m:
+            atual = [k, k] if atual is None else [atual[0], k]
+            falhas = 0
+        elif atual is not None:
+            falhas += 1
+            if falhas > 3:
+                trechos.append(atual)
+                atual, falhas = None, 0
+    if atual is not None:
+        trechos.append(atual)
+    return [(int(cols[i]), int(cols[f])) for i, f in trechos if f - i + 1 >= minimo]
+
+
+def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto], cinza: np.ndarray | None = None,
+                  info: dict | None = None, img_bgr: np.ndarray | None = None) -> np.ndarray:
+    """Pontos (x, y) em pixels da curva principal, um por coluna.
+
+    Em ``info["varias_linhas"]`` fica True quando o gráfico parece ter mais de uma linha,
+    e em ``info["sobre_eixo_x"]``, os trechos em que a linha passa por cima do eixo X.
+    """
     if cinza is None:
         cinza = 255 - binaria
     img = binaria.copy()
@@ -458,6 +624,13 @@ def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto], cinza:
                 img[max(0, a - 1):b + 2, i:f] = 0
             else:
                 img[i:f, max(0, a - 1):b + 2] = 0
+    # Devolve os trechos em que a linha passa por cima do eixo X (apagados junto com ele).
+    sobre_eixo = trechos_sobre_eixo_x(binaria, eixos, img_bgr)
+    if info is not None:
+        info["sobre_eixo_x"] = sobre_eixo
+    meia = max(1, (eixos.faixa_x[1] - eixos.faixa_x[0] + 1) // 2)
+    for x0, x1 in sobre_eixo:
+        img[max(0, eixos.y_eixo_x - meia):eixos.y_eixo_x + meia + 1, x0:x1 + 1] = 255
     # Componentes conectados: cada traço de um tracejado é um pedaço pequeno.
     # (Sem fechamento morfológico, que uniria os traços de tracejados finos.)
     n, rotulos_cc, stats, _ = cv2.connectedComponentsWithStats(img, connectivity=8)
@@ -471,7 +644,32 @@ def extrair_curva(binaria: np.ndarray, eixos: Eixos, textos: list[Texto], cinza:
     manter = [i + 1 for i, e in enumerate(extensao)
               if i + 1 not in tracejados and e >= max(0.08 * maior, 0.05 * largura_area)]
     mascara = np.isin(rotulos_cc, manter)
+    if info is not None:
+        info["varias_linhas"] = _varias_linhas(mascara)
     return _seguir_linha(mascara)
+
+
+def _varias_linhas(mascara: np.ndarray) -> bool:
+    """True quando muitas colunas têm dois traços finos separados (duas linhas no gráfico).
+
+    Uma linha só tem, em cada coluna, um traço fino ou um traço alto (trecho
+    vertical). Duas linhas, cruzando-se ou não, dão dois traços finos na mesma coluna.
+    """
+    colunas = []
+    for x in range(mascara.shape[1]):
+        ys = np.where(mascara[:, x])[0]
+        if len(ys):
+            quebras = np.where(np.diff(ys) > 1)[0] + 1
+            colunas.append([(int(t[0]), int(t[-1])) for t in np.split(ys, quebras)])
+    if not colunas:
+        return False
+    espessura = float(np.median([f - i + 1 for trechos in colunas for i, f in trechos]))
+    duplas = 0
+    for trechos in colunas:
+        finos = [(i + f) / 2 for i, f in trechos if f - i + 1 <= 3 * espessura]
+        if len(finos) >= 2 and max(finos) - min(finos) > 4 * espessura:
+            duplas += 1
+    return duplas >= max(10, 0.15 * len(colunas))
 
 
 def _tracejados(stats: np.ndarray) -> set[int]:
@@ -554,6 +752,45 @@ def simplificar(pontos: np.ndarray, tolerancia: float) -> np.ndarray:
     return aprox.reshape(-1, 2)
 
 
+def _e_arco(trecho: np.ndarray, tolerancia: float) -> bool:
+    """True quando o trecho é curvo (uma parábola explica o desvio da reta e a reta não)."""
+    if len(trecho) < 8 or np.ptp(trecho[:, 0]) < 5:
+        return False
+    x, y = trecho[:, 0], trecho[:, 1]
+    resto_reta = y - np.polyval(np.polyfit(x, y, 1), x)
+    resto_parabola = y - np.polyval(np.polyfit(x, y, 2), x)
+    rms_reta = float(np.sqrt(np.mean(resto_reta ** 2)))
+    rms_parabola = float(np.sqrt(np.mean(resto_parabola ** 2)))
+    return rms_reta > max(1.0, 0.12 * tolerancia) and rms_reta > 3 * rms_parabola
+
+
+def simplificar_curva(trecho: np.ndarray, tolerancia: float) -> tuple[np.ndarray, list[bool]]:
+    """Vértices do trecho e, nos arcos (MUV, parábolas), pontos intermediários.
+
+    Devolve os pontos e, para cada um, se é um ponto intermediário de arco (que
+    deve ser arredondado mais fino, porque não cai numa marcação).
+    """
+    base = simplificar(trecho, tolerancia)
+    if len(base) < 2:
+        return base, [False] * len(base)
+    xs = trecho[:, 0]
+    arcos = []
+    for a, b in zip(base, base[1:]):
+        ia, ib = int(np.searchsorted(xs, a[0])), int(np.searchsorted(xs, b[0]))
+        arcos.append(_e_arco(trecho[ia:ib + 1], tolerancia))
+    pontos, intermediarios = [base[0]], [False]
+    for k, (a, b) in enumerate(zip(base, base[1:])):
+        if arcos[k]:
+            ia, ib = int(np.searchsorted(xs, a[0])), int(np.searchsorted(xs, b[0]))
+            for p in simplificar(trecho[ia:ib + 1], tolerancia / 3)[1:-1]:
+                pontos.append(p)
+                intermediarios.append(True)
+        pontos.append(b)
+        # Um vértice no meio do trecho, colado a um arco, também não cai numa marcação.
+        intermediarios.append(k + 1 < len(arcos) and (arcos[k] or arcos[k + 1]))
+    return np.array(pontos, float), intermediarios
+
+
 def _arredondar(v: float, passo: float) -> float:
     """Arredonda para meia marcação quando está perto dela; senão, para 1/10 da marcação."""
     if passo <= 0:
@@ -592,6 +829,16 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
     cinza = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     _, binaria = cv2.threshold(cinza, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
+    # Foto torta: endireita antes de procurar os eixos.
+    inclinacao = medir_inclinacao(binaria)
+    if inclinacao is not None and 0.4 <= abs(inclinacao) <= INCLINACAO_MAXIMA + 0.5:  # folga para o erro da medida
+        img_bgr = girar(img_bgr, inclinacao)
+        alt, larg = img_bgr.shape[:2]
+        cinza = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        _, binaria = cv2.threshold(cinza, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        if abs(inclinacao) >= 1:
+            res.avisos.append(f"A imagem estava inclinada cerca de {abs(inclinacao):.0f}° e foi endireitada. Confira.")
+
     textos = ler_textos(img_bgr)
     eixos = achar_eixos(binaria, textos)
     if eixos is None:
@@ -605,8 +852,9 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
         extras = _ocr_faixas_dos_eixos(img_bgr, eixos)
         if extras:
             textos = textos + extras
-            ex2, ey2, _ = calibrar(textos, eixos, alt, larg)
+            ex2, ey2, avisos2 = calibrar(textos, eixos, alt, larg)
             ex, ey = ex or ex2, ey or ey2
+            avisos += [a for a in avisos2 if a not in avisos]
     res.avisos += avisos
     if ex:
         res.marcas_x = sorted(v for _, v in ex.marcas)
@@ -628,7 +876,10 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
                 res.marcas_y = [round(v, 6) for _, v in escala.marcas]
             res.avisos.append(f"O eixo {nome} não tem números: os valores foram estimados ({como}). Confira.")
 
-    curva = extrair_curva(binaria, eixos, textos, cinza)
+    info: dict = {}
+    curva = extrair_curva(binaria, eixos, textos, cinza, info, img_bgr)
+    if info.get("varias_linhas"):
+        res.avisos.append("O gráfico parece ter mais de uma linha: só uma foi lida. Confira ou digite os valores das outras.")
     if len(curva) < 2:
         res.avisos.append("Não foi possível encontrar a linha do gráfico.")
         return res
@@ -654,6 +905,7 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
         res.avisos.append("Não foi possível encontrar a linha do gráfico.")
         return res
     pontos_lista = []
+    intermediarios: list[bool] = []
     for i, trecho in enumerate(trechos):
         if i > 0 and trecho[0][0] - pontos_lista[-1][0] <= salto:
             pass  # salto vertical: liga direto ao trecho seguinte
@@ -663,11 +915,14 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
             # A linha some quando está sobre o eixo X (que foi apagado): liga passando por ele.
             pontos_lista.append(np.array([fim_ant[0], eixos.y_eixo_x], float))
             pontos_lista.append(np.array([ini[0], eixos.y_eixo_x], float))
+            intermediarios += [False, False]
             res.avisos.append(
                 "Um trecho da linha não foi encontrado e foi considerado sobre o eixo X "
                 f"(entre {ex.valor(fim_ant[0]):.3g} e {ex.valor(ini[0]):.3g}). Confira."
             )
-        pontos_lista.extend(simplificar(trecho, tolerancia=tol))
+        novos, finos = simplificar_curva(trecho, tol)
+        pontos_lista.extend(novos)
+        intermediarios += finos
     pontos = np.array(pontos_lista)
     # Se a curva começa colada ao eixo Y, estende o primeiro trecho até ele.
     if len(pontos) >= 2 and 0 < pontos[0][0] - eixos.x_eixo_y <= 0.05 * (eixos.x_fim - eixos.x_eixo_y):
@@ -677,8 +932,11 @@ def ler_grafico(img_bgr: np.ndarray) -> Resultado:
     # Sem marcações (escala proporcional de 0 a 10), arredonda para 0,1.
     passo_x = float(np.median(np.diff(res.marcas_x))) if len(res.marcas_x) > 1 else 1.0
     passo_y = float(np.median(np.diff(res.marcas_y))) if len(res.marcas_y) > 1 else 1.0
-    xs = [_arredondar(ex.valor(px), passo_x) for px, _ in pontos]
-    ys = [_arredondar(ey.valor(py), passo_y) for _, py in pontos]
+    # Pontos no meio de um arco não caem em marcações: arredonda para 1/20 da marcação.
+    xs = [round(round(ex.valor(px) / (passo_x / 20)) * (passo_x / 20), 6) if fino else _arredondar(ex.valor(px), passo_x)
+          for (px, _), fino in zip(pontos, intermediarios)]
+    ys = [round(round(ey.valor(py) / (passo_y / 20)) * (passo_y / 20), 6) if fino else _arredondar(ey.valor(py), passo_y)
+          for (_, py), fino in zip(pontos, intermediarios)]
     # Remove pontos repetidos seguidos.
     for x, y in zip(xs, ys):
         if res.x_data and res.x_data[-1] == x and res.y_data[-1] == y:

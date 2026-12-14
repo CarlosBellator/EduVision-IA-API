@@ -55,7 +55,7 @@ def sortear(r: random.Random):
 
 def desenhar(c) -> np.ndarray:
     fig, ax = plt.subplots(figsize=c["tamanho"], dpi=c["dpi"])
-    ax.plot(c["xs"], c["ys"], color=c["cor"], linewidth=c["espessura"])
+    ax.plot(c["xs"], c["ys"], color=c["cor"], linewidth=c["espessura"], zorder=3, clip_on=False)  # como numa figura impressa: linha inteira, por cima dos eixos
     if c["guias"]:
         for x, y in zip(c["xs"], c["ys"]):
             if y != 0:
